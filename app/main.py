@@ -2,13 +2,14 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
+from app.api.auth import require_api_key
 from app.api.dependencies import get_f1_service, get_telemetry_service
 from app.api.routes import drivers, live, session, track
 from app.core.config import settings
@@ -77,10 +78,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(session.router)
-app.include_router(track.router)
-app.include_router(drivers.router)
-app.include_router(live.router)
+_protected = [Depends(require_api_key)]
+app.include_router(session.router, dependencies=_protected)
+app.include_router(track.router, dependencies=_protected)
+app.include_router(drivers.router, dependencies=_protected)
+app.include_router(live.router, dependencies=_protected)
 
 
 @app.get("/health", tags=["meta"])

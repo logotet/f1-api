@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     live_refresh_interval: float = 1.5
 
     rate_limit_default: str = "120/minute"
+
+    api_key: Optional[str] = None
 
     cors_origins: List[str] = ["*"]
 
