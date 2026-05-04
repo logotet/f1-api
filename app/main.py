@@ -2,8 +2,12 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from slowapi.util import get_remote_address
 
 from app.api.dependencies import get_f1_service, get_telemetry_service
 from app.api.routes import drivers, live, session, track
@@ -46,7 +50,24 @@ async def lifespan(app: FastAPI):
         logger.info("%s stopped", settings.app_name)
 
 
+def _client_ip(request: Request) -> str:
+    # Behind Fly's proxy, the real client IP arrives in Fly-Client-IP.
+    # Fall back to X-Forwarded-For, then to the socket peer for local dev.
+    fly_ip = request.headers.get("fly-client-ip")
+    if fly_ip:
+        return fly_ip
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return get_remote_address(request)
+
+
+limiter = Limiter(key_func=_client_ip, default_limits=[settings.rate_limit_default])
+
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
 
 app.add_middleware(
     CORSMiddleware,

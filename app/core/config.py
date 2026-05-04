@@ -20,6 +20,8 @@ class Settings(BaseSettings):
 
     live_refresh_interval: float = 1.5
 
+    rate_limit_default: str = "120/minute"
+
     cors_origins: List[str] = ["*"]
 
 
