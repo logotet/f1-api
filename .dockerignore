@@ -1,0 +1,17 @@
+.venv
+.fastf1_cache
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+*.pyd
+.git
+.gitignore
+.vscode
+.idea
+.env
+*.md
+positions.json
+fly.toml
+.dockerignore
+Dockerfile

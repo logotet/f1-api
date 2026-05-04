@@ -1,0 +1,74 @@
+from typing import Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+
+class SessionInfo(BaseModel):
+    year: int
+    round: int
+    event_name: str
+    session_type: str
+    session_name: str
+    location: str
+    country: str
+    start_time_utc: Optional[str] = None
+    is_live: bool = False
+
+
+class TrackPoint(BaseModel):
+    x: float = Field(..., ge=0.0, le=1.0)
+    y: float = Field(..., ge=0.0, le=1.0)
+
+
+class TrackLayout(BaseModel):
+    year: int
+    round: int
+    circuit_name: str
+    points: List[TrackPoint]
+    bounds: Dict[str, float]
+
+
+class Driver(BaseModel):
+    driver_id: str
+    number: int
+    abbreviation: str
+    full_name: str
+    team: str
+    team_color: str
+
+
+class DriversResponse(BaseModel):
+    year: int
+    round: int
+    drivers: List[Driver]
+
+
+class DriverPosition(BaseModel):
+    driver_id: str
+    number: int
+    x: float
+    y: float
+    speed: Optional[float] = None
+
+
+class LivePositions(BaseModel):
+    year: int
+    round: int
+    timestamp: float
+    positions: List[DriverPosition]
+
+
+class DriverTiming(BaseModel):
+    driver_id: str
+    number: int
+    position: int
+    lap: int
+    last_lap_time: Optional[float] = None
+    gap_to_leader: Optional[str] = None
+
+
+class LiveTimingResponse(BaseModel):
+    year: int
+    round: int
+    timestamp: float
+    timing: List[DriverTiming]

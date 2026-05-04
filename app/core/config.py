@@ -1,0 +1,26 @@
+from pathlib import Path
+from typing import List
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="F1_", extra="ignore")
+
+    app_name: str = "F1 Live Track API"
+    debug: bool = False
+    log_level: str = "INFO"
+
+    fastf1_cache_dir: Path = Path(".fastf1_cache")
+
+    cache_ttl_session: int = 3600
+    cache_ttl_track: int = 86400
+    cache_ttl_drivers: int = 86400
+    cache_ttl_live: int = 1
+
+    live_refresh_interval: float = 1.5
+
+    cors_origins: List[str] = ["*"]
+
+
+settings = Settings()
