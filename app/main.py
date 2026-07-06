@@ -11,7 +11,7 @@ from slowapi.util import get_remote_address
 
 from app.api.auth import require_api_key
 from app.api.dependencies import get_f1_service, get_telemetry_service
-from app.api.routes import drivers, live, session, track
+from app.api.routes import drivers, live, session, track, ws
 from app.core.config import settings
 
 logging.basicConfig(
@@ -28,6 +28,7 @@ async def _live_refresh_loop() -> None:
         try:
             info = await f1.get_current_session()
             await tel.get_live_positions(info.year, info.round)
+            await tel.get_live_update(info.year, info.round)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -83,6 +84,9 @@ app.include_router(session.router, dependencies=_protected)
 app.include_router(track.router, dependencies=_protected)
 app.include_router(drivers.router, dependencies=_protected)
 app.include_router(live.router, dependencies=_protected)
+# WS auth is handled by its own require_ws_api_key dependency (Header deps
+# don't apply to WebSocket routes), so no _protected here.
+app.include_router(ws.router)
 
 
 @app.get("/health", tags=["meta"])

@@ -10,8 +10,10 @@ from app.core.config import settings
 from app.models.schemas import (
     DriverPosition,
     DriverTiming,
+    LiveDriverState,
     LivePositions,
     LiveTimingResponse,
+    LiveUpdate,
 )
 from app.services.f1_service import F1Service, _safe
 
@@ -122,6 +124,47 @@ class TelemetryService:
                 )
             )
         result = LivePositions(year=year, round=round_, timestamp=time.time(), positions=positions)
+        await self._cache.set(cache_key, result, ttl=settings.cache_ttl_live)
+        return result
+
+    async def get_live_update(self, year: int, round_: int) -> LiveUpdate:
+        """Merged positions + timing snapshot in a single pass, sharing one
+        elapsed-time reading so position and timing never disagree. Cached so
+        concurrent WebSocket clients share the computation."""
+        cache_key = f"live:update:{year}:{round_}"
+        cached = await self._cache.get(cache_key)
+        if cached:
+            return cached
+
+        key = await self.prepare(year, round_)
+        track = self._sessions[key]
+        elapsed = time.monotonic() - track["started_at"]
+        drivers = []
+        for grid_pos, (num, drv) in enumerate(track["drivers"].items(), start=1):
+            stagger = (grid_pos - 1) * 1.2
+            effective = max(0.0, elapsed - stagger)
+            duration = drv["duration"] or 90.0
+            x, y, speed = _interpolate(drv, effective)
+            drivers.append(
+                LiveDriverState(
+                    driver_id=drv["abbr"],
+                    number=int(num),
+                    x=round(x, 5),
+                    y=round(y, 5),
+                    speed=round(float(speed), 1),
+                    position=grid_pos,
+                    lap=int(effective // duration) + 1,
+                    last_lap_time=round(duration, 3),
+                    gap_to_leader=f"+{stagger:.3f}s" if grid_pos > 1 else None,
+                )
+            )
+        result = LiveUpdate(
+            year=year,
+            round=round_,
+            timestamp=time.time(),
+            interval=settings.live_refresh_interval,
+            drivers=drivers,
+        )
         await self._cache.set(cache_key, result, ttl=settings.cache_ttl_live)
         return result
 

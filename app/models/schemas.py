@@ -58,6 +58,36 @@ class LivePositions(BaseModel):
     positions: List[DriverPosition]
 
 
+class LiveDriverState(BaseModel):
+    """Merged position + timing snapshot for one driver, pushed over WebSocket."""
+
+    driver_id: str
+    number: int
+    x: float
+    y: float
+    speed: Optional[float] = None
+    position: int
+    lap: int
+    last_lap_time: Optional[float] = None
+    gap_to_leader: Optional[str] = None
+
+
+class LiveUpdate(BaseModel):
+    """One WebSocket tick: everything a client needs to render the race."""
+
+    type: str = "update"
+    year: int
+    round: int
+    timestamp: float
+    interval: float
+    drivers: List[LiveDriverState]
+
+
+class LiveError(BaseModel):
+    type: str = "error"
+    detail: str
+
+
 class DriverTiming(BaseModel):
     driver_id: str
     number: int
