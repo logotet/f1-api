@@ -22,6 +22,12 @@ class Settings(BaseSettings):
 
     rate_limit_default: str = "120/minute"
 
+    # Circuit breaker: block ALL FastF1 calls this long after its internal
+    # rate limiter ("any API: 500 calls/h") trips.
+    rate_limit_cooldown: int = 1800
+    # Don't retry a failed session load more often than this.
+    prepare_retry_cooldown: int = 120
+
     api_key: Optional[str] = None
 
     cors_origins: List[str] = ["*"]

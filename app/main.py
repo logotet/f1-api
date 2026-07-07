@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -13,6 +14,7 @@ from app.api.auth import require_api_key
 from app.api.dependencies import get_f1_service, get_telemetry_service
 from app.api.routes import drivers, live, session, track, ws
 from app.core.config import settings
+from app.services.f1_service import UpstreamUnavailableError
 
 logging.basicConfig(
     level=settings.log_level,
@@ -24,6 +26,10 @@ logger = logging.getLogger(__name__)
 async def _live_refresh_loop() -> None:
     f1 = get_f1_service()
     tel = get_telemetry_service()
+    # On failure, back off exponentially instead of hammering FastF1 at the
+    # refresh cadence — retry storms trip its hourly rate limiter.
+    backoff = 30.0
+    max_backoff = 900.0
     while True:
         try:
             info = await f1.get_current_session()
@@ -32,7 +38,13 @@ async def _live_refresh_loop() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.debug("Background refresh skipped: %s", exc)
+            logger.warning(
+                "Background refresh failed (%s); backing off %.0fs", exc, backoff
+            )
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, max_backoff)
+            continue
+        backoff = 30.0
         await asyncio.sleep(settings.live_refresh_interval)
 
 
@@ -69,6 +81,17 @@ limiter = Limiter(key_func=_client_ip, default_limits=[settings.rate_limit_defau
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(UpstreamUnavailableError)
+async def _upstream_unavailable_handler(
+    request: Request, exc: UpstreamUnavailableError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": str(exc)},
+        headers={"Retry-After": str(exc.retry_after)},
+    )
 app.add_middleware(SlowAPIMiddleware)
 
 app.add_middleware(

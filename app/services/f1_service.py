@@ -1,11 +1,13 @@
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Tuple
 
 import fastf1
 import numpy as np
 import pandas as pd
+from fastf1.exceptions import RateLimitExceededError
 
 from app.core.cache import InMemoryCache
 from app.core.config import settings
@@ -18,6 +20,15 @@ from app.models.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class UpstreamUnavailableError(RuntimeError):
+    """FastF1's upstream is rate-limited (or otherwise blocked); callers should
+    fail fast and retry after `retry_after` seconds instead of hitting FastF1."""
+
+    def __init__(self, detail: str, retry_after: int) -> None:
+        super().__init__(detail)
+        self.retry_after = retry_after
 
 
 def _safe(series: Any, key: str, default: str = "") -> str:
@@ -35,21 +46,49 @@ def _safe(series: Any, key: str, default: str = "") -> str:
 class F1Service:
     def __init__(self, cache: InMemoryCache) -> None:
         self._cache = cache
+        self._blocked_until: float = 0.0  # monotonic; circuit breaker
         settings.fastf1_cache_dir.mkdir(parents=True, exist_ok=True)
         fastf1.Cache.enable_cache(str(settings.fastf1_cache_dir))
 
+    def _check_breaker(self) -> None:
+        remaining = self._blocked_until - time.monotonic()
+        if remaining > 0:
+            raise UpstreamUnavailableError(
+                f"FastF1 upstream rate-limited; retry in ~{int(remaining)}s",
+                retry_after=int(remaining) + 1,
+            )
+
+    def _trip_breaker(self, exc: RateLimitExceededError) -> UpstreamUnavailableError:
+        self._blocked_until = time.monotonic() + settings.rate_limit_cooldown
+        logger.warning(
+            "FastF1 rate limiter tripped (%s); blocking upstream calls for %ss",
+            exc,
+            settings.rate_limit_cooldown,
+        )
+        return UpstreamUnavailableError(
+            f"FastF1 upstream rate-limited ({exc}); retry in ~{settings.rate_limit_cooldown}s",
+            retry_after=settings.rate_limit_cooldown,
+        )
+
     async def load_session(self, year: int, round_: int, session_type: str = "R"):
+        self._check_breaker()
+
         def _load():
             session = fastf1.get_session(year, round_, session_type)
             session.load(telemetry=True, laps=True, weather=False, messages=False)
             return session
 
-        return await asyncio.to_thread(_load)
+        try:
+            return await asyncio.to_thread(_load)
+        except RateLimitExceededError as exc:
+            raise self._trip_breaker(exc) from exc
 
     async def get_current_session(self) -> SessionInfo:
         cached = await self._cache.get("session:current")
         if cached:
             return cached
+
+        self._check_breaker()
 
         def _resolve():
             now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -81,7 +120,10 @@ class F1Service:
                     year -= 1
             return event, year
 
-        event, year = await asyncio.to_thread(_resolve)
+        try:
+            event, year = await asyncio.to_thread(_resolve)
+        except RateLimitExceededError as exc:
+            raise self._trip_breaker(exc) from exc
         if event is None:
             raise RuntimeError("No F1 events found for current year")
 

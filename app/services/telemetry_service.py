@@ -15,7 +15,7 @@ from app.models.schemas import (
     LiveTimingResponse,
     LiveUpdate,
 )
-from app.services.f1_service import F1Service, _safe
+from app.services.f1_service import F1Service, UpstreamUnavailableError, _safe
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,10 @@ class TelemetryService:
         self._cache = cache
         self._f1 = f1
         self._sessions: Dict[str, dict] = {}
+        # key -> (monotonic ts, error message) of the last failed load, so a
+        # broken session isn't re-loaded on every poll (retry storms trip
+        # FastF1's hourly rate limiter).
+        self._failures: Dict[str, Tuple[float, str]] = {}
         self._lock = asyncio.Lock()
 
     async def prepare(self, year: int, round_: int) -> str:
@@ -36,8 +40,20 @@ class TelemetryService:
         async with self._lock:
             if key in self._sessions:
                 return key
+            failed_at, error = self._failures.get(key, (0.0, ""))
+            cooldown_left = failed_at + settings.prepare_retry_cooldown - time.monotonic()
+            if cooldown_left > 0:
+                raise UpstreamUnavailableError(
+                    f"session {key} failed recently ({error}); retry in ~{int(cooldown_left)}s",
+                    retry_after=int(cooldown_left) + 1,
+                )
 
-        session = await self._f1.load_session(year, round_, "R")
+        try:
+            session = await self._f1.load_session(year, round_, "R")
+        except Exception as exc:
+            async with self._lock:
+                self._failures[key] = (time.monotonic(), str(exc))
+            raise
 
         def _build() -> dict:
             laps = session.laps
@@ -95,9 +111,15 @@ class TelemetryService:
                 "bounds": {"x_min": x_min, "x_max": x_max, "y_min": y_min, "y_max": y_max},
             }
 
-        built = await asyncio.to_thread(_build)
+        try:
+            built = await asyncio.to_thread(_build)
+        except Exception as exc:
+            async with self._lock:
+                self._failures[key] = (time.monotonic(), str(exc))
+            raise
         async with self._lock:
             self._sessions[key] = built
+            self._failures.pop(key, None)
         return key
 
     async def get_live_positions(self, year: int, round_: int) -> LivePositions:

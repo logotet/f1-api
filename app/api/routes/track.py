@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 
 from app.api.dependencies import get_f1_service
 from app.models.schemas import TrackLayout
-from app.services.f1_service import F1Service
+from app.services.f1_service import F1Service, UpstreamUnavailableError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/track", tags=["track"])
@@ -18,6 +18,8 @@ async def track_layout(
 ) -> TrackLayout:
     try:
         return await svc.get_track_layout(year, round_num)
+    except UpstreamUnavailableError:
+        raise  # handled globally as 503 + Retry-After
     except Exception as exc:
         logger.exception("Failed to load track layout %s/%s", year, round_num)
         raise HTTPException(status_code=502, detail=f"Failed to load track layout: {exc}")

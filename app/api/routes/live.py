@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.dependencies import get_f1_service, get_telemetry_service
 from app.models.schemas import LivePositions, LiveTimingResponse
-from app.services.f1_service import F1Service
+from app.services.f1_service import F1Service, UpstreamUnavailableError
 from app.services.telemetry_service import TelemetryService
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,8 @@ async def positions(
     try:
         y, r = await _resolve_session(f1, year, round_num)
         return await tel.get_live_positions(y, r)
+    except UpstreamUnavailableError:
+        raise  # handled globally as 503 + Retry-After
     except Exception as exc:
         logger.exception("Failed to compute live positions")
         raise HTTPException(status_code=502, detail=f"Failed to compute live positions: {exc}")
@@ -46,6 +48,8 @@ async def timing(
     try:
         y, r = await _resolve_session(f1, year, round_num)
         return await tel.get_live_timing(y, r)
+    except UpstreamUnavailableError:
+        raise  # handled globally as 503 + Retry-After
     except Exception as exc:
         logger.exception("Failed to compute live timing")
         raise HTTPException(status_code=502, detail=f"Failed to compute live timing: {exc}")
