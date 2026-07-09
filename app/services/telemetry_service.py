@@ -33,26 +33,36 @@ class TelemetryService:
         # broken session isn't re-loaded on every poll (retry storms trip
         # FastF1's hourly rate limiter).
         self._failures: Dict[str, Tuple[float, str]] = {}
-        self._lock = asyncio.Lock()
+        # Per-session single-flight: held across the whole load+build so
+        # concurrent pollers/WS clients share one upstream load instead of
+        # stampeding FastF1 while the session is cold.
+        self._locks: Dict[str, asyncio.Lock] = {}
 
     async def prepare(self, year: int, round_: int) -> str:
         key = f"{year}:{round_}"
-        async with self._lock:
-            if key in self._sessions:
-                return key
-            failed_at, error = self._failures.get(key, (0.0, ""))
-            cooldown_left = failed_at + settings.prepare_retry_cooldown - time.monotonic()
-            if cooldown_left > 0:
-                raise UpstreamUnavailableError(
-                    f"session {key} failed recently ({error}); retry in ~{int(cooldown_left)}s",
-                    retry_after=int(cooldown_left) + 1,
-                )
+        lock = self._locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            return await self._prepare_locked(key, year, round_)
+
+    async def _prepare_locked(self, key: str, year: int, round_: int) -> str:
+        if key in self._sessions:
+            return key
+        failed_at, error = self._failures.get(key, (0.0, ""))
+        cooldown_left = failed_at + settings.prepare_retry_cooldown - time.monotonic()
+        if cooldown_left > 0:
+            raise UpstreamUnavailableError(
+                f"session {key} failed recently ({error}); retry in ~{int(cooldown_left)}s",
+                retry_after=int(cooldown_left) + 1,
+            )
 
         try:
             session = await self._f1.load_session(year, round_, "R")
+        except UpstreamUnavailableError:
+            # The breaker has its own cooldown clock; recording it here too
+            # would extend the outage past breaker expiry.
+            raise
         except Exception as exc:
-            async with self._lock:
-                self._failures[key] = (time.monotonic(), str(exc))
+            self._failures[key] = (time.monotonic(), str(exc))
             raise
 
         def _build() -> dict:
@@ -114,12 +124,10 @@ class TelemetryService:
         try:
             built = await asyncio.to_thread(_build)
         except Exception as exc:
-            async with self._lock:
-                self._failures[key] = (time.monotonic(), str(exc))
+            self._failures[key] = (time.monotonic(), str(exc))
             raise
-        async with self._lock:
-            self._sessions[key] = built
-            self._failures.pop(key, None)
+        self._sessions[key] = built
+        self._failures.pop(key, None)
         return key
 
     async def get_live_positions(self, year: int, round_: int) -> LivePositions:

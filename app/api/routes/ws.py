@@ -9,7 +9,7 @@ from app.api.dependencies import get_f1_service, get_telemetry_service
 from app.api.routes.live import _resolve_session
 from app.core.config import settings
 from app.models.schemas import LiveError
-from app.services.f1_service import F1Service
+from app.services.f1_service import F1Service, UpstreamUnavailableError
 from app.services.telemetry_service import TelemetryService
 
 logger = logging.getLogger(__name__)
@@ -28,9 +28,18 @@ async def live_ws(
     """Push a merged positions+timing snapshot every live_refresh_interval seconds."""
     await websocket.accept()
     try:
-        y, r = await _resolve_session(f1, year, round_num)
         while True:
-            update = await tel.get_live_update(y, r)
+            # Upstream outages must not close the socket: clients would
+            # reconnect in a loop. Emit an error frame and keep streaming
+            # once the circuit breaker clears.
+            try:
+                y, r = await _resolve_session(f1, year, round_num)
+                update = await tel.get_live_update(y, r)
+            except UpstreamUnavailableError as exc:
+                error = LiveError(detail=str(exc), retry_after=exc.retry_after)
+                await websocket.send_text(error.model_dump_json())
+                await asyncio.sleep(min(max(exc.retry_after, 1), 30))
+                continue
             await websocket.send_text(update.model_dump_json())
             await asyncio.sleep(settings.live_refresh_interval)
     except WebSocketDisconnect:

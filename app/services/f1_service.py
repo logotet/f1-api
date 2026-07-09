@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timezone
-from typing import Any, Tuple
+from typing import Any, Optional, Tuple
 
 import fastf1
 import numpy as np
@@ -46,19 +46,44 @@ def _safe(series: Any, key: str, default: str = "") -> str:
 class F1Service:
     def __init__(self, cache: InMemoryCache) -> None:
         self._cache = cache
-        self._blocked_until: float = 0.0  # monotonic; circuit breaker
+        # Circuit breaker (all fields mutated only on the event loop thread):
+        # once FastF1's own rate limiter trips, block every upstream call for
+        # rate_limit_cooldown, then go half-open and admit a single probe.
+        self._blocked_until: float = 0.0  # monotonic
+        self._tripped: bool = False
+        self._probing: bool = False
+        self._last_session_info: Optional[SessionInfo] = None
         settings.fastf1_cache_dir.mkdir(parents=True, exist_ok=True)
         fastf1.Cache.enable_cache(str(settings.fastf1_cache_dir))
 
-    def _check_breaker(self) -> None:
+    def _acquire_upstream(self) -> None:
+        """Gate an upstream FastF1 call. Raises while the breaker is open; in
+        the half-open window after cooldown, admits exactly one probe call."""
         remaining = self._blocked_until - time.monotonic()
         if remaining > 0:
             raise UpstreamUnavailableError(
                 f"FastF1 upstream rate-limited; retry in ~{int(remaining)}s",
                 retry_after=int(remaining) + 1,
             )
+        if self._tripped:
+            if self._probing:
+                raise UpstreamUnavailableError(
+                    "FastF1 upstream recovery probe in flight; retry shortly",
+                    retry_after=15,
+                )
+            self._probing = True
+
+    def _upstream_succeeded(self) -> None:
+        self._probing = False
+        self._tripped = False
+
+    def _upstream_failed(self) -> None:
+        # Non-rate-limit failure: free the half-open slot for the next probe.
+        self._probing = False
 
     def _trip_breaker(self, exc: RateLimitExceededError) -> UpstreamUnavailableError:
+        self._probing = False
+        self._tripped = True
         self._blocked_until = time.monotonic() + settings.rate_limit_cooldown
         logger.warning(
             "FastF1 rate limiter tripped (%s); blocking upstream calls for %ss",
@@ -71,7 +96,7 @@ class F1Service:
         )
 
     async def load_session(self, year: int, round_: int, session_type: str = "R"):
-        self._check_breaker()
+        self._acquire_upstream()
 
         def _load():
             session = fastf1.get_session(year, round_, session_type)
@@ -79,16 +104,29 @@ class F1Service:
             return session
 
         try:
-            return await asyncio.to_thread(_load)
+            session = await asyncio.to_thread(_load)
         except RateLimitExceededError as exc:
             raise self._trip_breaker(exc) from exc
+        except Exception:
+            self._upstream_failed()
+            raise
+        self._upstream_succeeded()
+        return session
+
+    def _stale_session_info_or_raise(self, err: Exception) -> SessionInfo:
+        """Serve the last successfully resolved SessionInfo through upstream
+        outages; the latest completed race changes at most weekly."""
+        if self._last_session_info is not None:
+            logger.warning(
+                "Current-session resolve unavailable (%s); serving stale info", err
+            )
+            return self._last_session_info
+        raise err
 
     async def get_current_session(self) -> SessionInfo:
         cached = await self._cache.get("session:current")
         if cached:
             return cached
-
-        self._check_breaker()
 
         def _resolve():
             now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -121,11 +159,24 @@ class F1Service:
             return event, year
 
         try:
+            self._acquire_upstream()
             event, year = await asyncio.to_thread(_resolve)
+        except UpstreamUnavailableError as exc:
+            return self._stale_session_info_or_raise(exc)
         except RateLimitExceededError as exc:
-            raise self._trip_breaker(exc) from exc
+            err = self._trip_breaker(exc)
+            try:
+                return self._stale_session_info_or_raise(err)
+            except UpstreamUnavailableError:
+                raise err from exc
+        except Exception as exc:
+            self._upstream_failed()
+            return self._stale_session_info_or_raise(exc)
+        self._upstream_succeeded()
         if event is None:
-            raise RuntimeError("No F1 events found for current year")
+            return self._stale_session_info_or_raise(
+                RuntimeError("No F1 events found for current year")
+            )
 
         info = SessionInfo(
             year=year,
@@ -138,6 +189,7 @@ class F1Service:
             start_time_utc=_safe(event, "Session5DateUtc") or _safe(event, "EventDate") or None,
             is_live=False,
         )
+        self._last_session_info = info
         await self._cache.set("session:current", info, ttl=settings.cache_ttl_session)
         return info
 

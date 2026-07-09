@@ -86,6 +86,9 @@ class LiveUpdate(BaseModel):
 class LiveError(BaseModel):
     type: str = "error"
     detail: str
+    # Seconds until the upstream outage is expected to clear; clients should
+    # keep the socket open — updates resume automatically.
+    retry_after: Optional[int] = None
 
 
 class DriverTiming(BaseModel):

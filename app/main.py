@@ -23,35 +23,38 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-async def _live_refresh_loop() -> None:
+async def _cache_warmer_loop() -> None:
     f1 = get_f1_service()
     tel = get_telemetry_service()
-    # On failure, back off exponentially instead of hammering FastF1 at the
-    # refresh cadence — retry storms trip its hourly rate limiter.
+    # Live data is computed on demand per request; this loop only keeps the
+    # current-session info resolved and its telemetry prepared (cheap once the
+    # persistent FastF1 cache is populated). On failure, back off
+    # exponentially instead of hammering FastF1 — retry storms trip its
+    # hourly rate limiter.
     backoff = 30.0
     max_backoff = 900.0
     while True:
         try:
             info = await f1.get_current_session()
-            await tel.get_live_positions(info.year, info.round)
-            await tel.get_live_update(info.year, info.round)
+            await tel.prepare(info.year, info.round)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning(
-                "Background refresh failed (%s); backing off %.0fs", exc, backoff
-            )
-            await asyncio.sleep(backoff)
+            delay = backoff
+            if isinstance(exc, UpstreamUnavailableError):
+                delay = max(delay, float(exc.retry_after))
+            logger.warning("Cache warm-up failed (%s); retrying in %.0fs", exc, delay)
+            await asyncio.sleep(delay)
             backoff = min(backoff * 2, max_backoff)
             continue
         backoff = 30.0
-        await asyncio.sleep(settings.live_refresh_interval)
+        await asyncio.sleep(settings.warm_interval)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.fastf1_cache_dir.mkdir(parents=True, exist_ok=True)
-    task = asyncio.create_task(_live_refresh_loop())
+    task = asyncio.create_task(_cache_warmer_loop())
     logger.info("%s started", settings.app_name)
     try:
         yield
