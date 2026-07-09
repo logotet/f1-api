@@ -47,13 +47,17 @@ class TelemetryService:
     async def _prepare_locked(self, key: str, year: int, round_: int) -> str:
         if key in self._sessions:
             return key
-        failed_at, error = self._failures.get(key, (0.0, ""))
-        cooldown_left = failed_at + settings.prepare_retry_cooldown - time.monotonic()
-        if cooldown_left > 0:
-            raise UpstreamUnavailableError(
-                f"session {key} failed recently ({error}); retry in ~{int(cooldown_left)}s",
-                retry_after=int(cooldown_left) + 1,
-            )
+        # Explicit membership check: time.monotonic() starts near zero on a
+        # freshly booted VM, so a (0.0, "") default would read as a failure
+        # "just now" and block every load for the first cooldown after boot.
+        if key in self._failures:
+            failed_at, error = self._failures[key]
+            cooldown_left = failed_at + settings.prepare_retry_cooldown - time.monotonic()
+            if cooldown_left > 0:
+                raise UpstreamUnavailableError(
+                    f"session {key} failed recently ({error}); retry in ~{int(cooldown_left)}s",
+                    retry_after=int(cooldown_left) + 1,
+                )
 
         try:
             session = await self._f1.load_session(year, round_, "R")
