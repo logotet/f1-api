@@ -9,6 +9,7 @@ from app.api.dependencies import get_f1_service, get_telemetry_service
 from app.api.routes.live import _resolve_session
 from app.core.config import settings
 from app.models.schemas import LiveError
+from app.services.bundle_store import RaceNotAvailableError
 from app.services.f1_service import F1Service, UpstreamUnavailableError
 from app.services.telemetry_service import TelemetryService
 
@@ -40,6 +41,12 @@ async def live_ws(
                 await websocket.send_text(error.model_dump_json())
                 await asyncio.sleep(min(max(exc.retry_after, 1), 30))
                 continue
+            except RaceNotAvailableError as exc:
+                # A missing bundle won't appear mid-connection; tell the
+                # client and close normally.
+                await websocket.send_text(LiveError(detail=str(exc)).model_dump_json())
+                await websocket.close(code=1000)
+                return
             await websocket.send_text(update.model_dump_json())
             await asyncio.sleep(settings.live_refresh_interval)
     except WebSocketDisconnect:

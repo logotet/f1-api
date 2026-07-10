@@ -14,6 +14,10 @@ env/
 # FastF1 cache
 .fastf1_cache/
 
+# Local race bundles
+.bundles/
+bundles/
+
 # IDE / editor
 .vscode/
 .idea/

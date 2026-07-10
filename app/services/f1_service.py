@@ -11,6 +11,7 @@ from fastf1.exceptions import RateLimitExceededError
 
 from app.core.cache import InMemoryCache
 from app.core.config import settings
+from app.services.bundle_store import BundleStore, RaceNotAvailableError
 from app.models.schemas import (
     Driver,
     DriversResponse,
@@ -44,8 +45,9 @@ def _safe(series: Any, key: str, default: str = "") -> str:
 
 
 class F1Service:
-    def __init__(self, cache: InMemoryCache) -> None:
+    def __init__(self, cache: InMemoryCache, store: BundleStore) -> None:
         self._cache = cache
+        self._store = store
         # Circuit breaker (all fields mutated only on the event loop thread):
         # once FastF1's own rate limiter trips, block every upstream call for
         # rate_limit_cooldown, then go half-open and admit a single probe.
@@ -95,23 +97,11 @@ class F1Service:
             retry_after=settings.rate_limit_cooldown,
         )
 
-    async def load_session(self, year: int, round_: int, session_type: str = "R"):
-        self._acquire_upstream()
-
-        def _load():
-            session = fastf1.get_session(year, round_, session_type)
-            session.load(telemetry=True, laps=True, weather=False, messages=False)
-            return session
-
-        try:
-            session = await asyncio.to_thread(_load)
-        except RateLimitExceededError as exc:
-            raise self._trip_breaker(exc) from exc
-        except Exception:
-            self._upstream_failed()
-            raise
-        self._upstream_succeeded()
-        return session
+    async def _load_bundle(self, year: int, round_: int) -> dict:
+        bundle = await asyncio.to_thread(self._store.load, year, round_)
+        if bundle is None:
+            raise RaceNotAvailableError(year, round_)
+        return bundle
 
     def _stale_session_info_or_raise(self, err: Exception) -> SessionInfo:
         """Serve the last successfully resolved SessionInfo through upstream
@@ -199,27 +189,14 @@ class F1Service:
         if cached:
             return cached
 
-        session = await self.load_session(year, round_, "R")
-
-        def _extract() -> Tuple[list, dict, str]:
-            laps = session.laps
-            if laps is None or len(laps) == 0:
-                raise RuntimeError("No lap data available for this session")
-            fastest = laps.pick_fastest()
-            tel = fastest.get_telemetry()
-            xs = tel["X"].to_numpy(dtype=float)
-            ys = tel["Y"].to_numpy(dtype=float)
-            points, bounds = _normalize_xy(xs, ys, max_points=600)
-            circuit = _safe(session.event, "EventName") or _safe(session.event, "Location")
-            return points, bounds, circuit
-
-        points, bounds, circuit_name = await asyncio.to_thread(_extract)
+        bundle = await self._load_bundle(year, round_)
+        track = bundle["track"]
         layout = TrackLayout(
             year=year,
             round=round_,
-            circuit_name=circuit_name,
-            points=[TrackPoint(x=x, y=y) for x, y in points],
-            bounds=bounds,
+            circuit_name=track.get("circuit_name", ""),
+            points=[TrackPoint(x=x, y=y) for x, y in track["points"]],
+            bounds=track["bounds"],
         )
         await self._cache.set(cache_key, layout, ttl=settings.cache_ttl_track)
         return layout
@@ -230,30 +207,18 @@ class F1Service:
         if cached:
             return cached
 
-        session = await self.load_session(year, round_, "R")
-
-        def _extract():
-            drivers = []
-            for num in session.drivers:
-                try:
-                    info = session.get_driver(num)
-                except Exception as exc:
-                    logger.warning("Driver %s lookup failed: %s", num, exc)
-                    continue
-                color = _safe(info, "TeamColor", "FFFFFF").lstrip("#") or "FFFFFF"
-                drivers.append(
-                    Driver(
-                        driver_id=_safe(info, "Abbreviation", str(num)),
-                        number=int(num),
-                        abbreviation=_safe(info, "Abbreviation", str(num)),
-                        full_name=_safe(info, "FullName"),
-                        team=_safe(info, "TeamName"),
-                        team_color=color,
-                    )
-                )
-            return drivers
-
-        drivers = await asyncio.to_thread(_extract)
+        bundle = await self._load_bundle(year, round_)
+        drivers = [
+            Driver(
+                driver_id=drv["abbr"],
+                number=drv["number"],
+                abbreviation=drv["abbr"],
+                full_name=drv.get("full_name", ""),
+                team=drv.get("team", ""),
+                team_color=drv.get("team_color", "FFFFFF"),
+            )
+            for drv in bundle["drivers"]
+        ]
         resp = DriversResponse(year=year, round=round_, drivers=drivers)
         await self._cache.set(cache_key, resp, ttl=settings.cache_ttl_drivers)
         return resp

@@ -105,3 +105,18 @@ class LiveTimingResponse(BaseModel):
     round: int
     timestamp: float
     timing: List[DriverTiming]
+
+
+class RaceSummary(BaseModel):
+    """One ingested race bundle, i.e. a race the API can serve."""
+
+    year: int
+    round: int
+    event_name: str
+    location: str
+    country: str
+    start_time_utc: Optional[str] = None
+
+
+class RacesResponse(BaseModel):
+    races: List[RaceSummary]

@@ -3,7 +3,8 @@ FROM python:3.11-slim
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    F1_FASTF1_CACHE_DIR=/data/fastf1_cache
+    F1_FASTF1_CACHE_DIR=/data/fastf1_cache \
+    F1_BUNDLE_DIR=/data/bundles
 
 WORKDIR /app
 

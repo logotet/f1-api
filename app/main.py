@@ -12,8 +12,9 @@ from slowapi.util import get_remote_address
 
 from app.api.auth import require_api_key
 from app.api.dependencies import get_f1_service, get_telemetry_service
-from app.api.routes import drivers, live, session, track, ws
+from app.api.routes import admin, drivers, live, races, session, track, ws
 from app.core.config import settings
+from app.services.bundle_store import RaceNotAvailableError
 from app.services.f1_service import UpstreamUnavailableError
 
 logging.basicConfig(
@@ -27,18 +28,27 @@ async def _cache_warmer_loop() -> None:
     f1 = get_f1_service()
     tel = get_telemetry_service()
     # Live data is computed on demand per request; this loop only keeps the
-    # current-session info resolved and its telemetry prepared (cheap once the
-    # persistent FastF1 cache is populated). On failure, back off
-    # exponentially instead of hammering FastF1 — retry storms trip its
-    # hourly rate limiter.
+    # current-session info resolved and its bundle prepared. On schedule
+    # failures, back off exponentially instead of hammering FastF1 — retry
+    # storms trip its hourly rate limiter.
     backoff = 30.0
     max_backoff = 900.0
+    missing_logged = False
     while True:
         try:
             info = await f1.get_current_session()
             await tel.prepare(info.year, info.round)
         except asyncio.CancelledError:
             raise
+        except RaceNotAvailableError as exc:
+            # Not an upstream problem — the race just hasn't been ingested.
+            if not missing_logged:
+                logger.info(
+                    "Current race not ingested yet (%s); run scripts/ingest_race.py", exc
+                )
+                missing_logged = True
+            await asyncio.sleep(settings.warm_interval)
+            continue
         except Exception as exc:
             delay = backoff
             if isinstance(exc, UpstreamUnavailableError):
@@ -48,6 +58,7 @@ async def _cache_warmer_loop() -> None:
             backoff = min(backoff * 2, max_backoff)
             continue
         backoff = 30.0
+        missing_logged = False
         await asyncio.sleep(settings.warm_interval)
 
 
@@ -95,6 +106,13 @@ async def _upstream_unavailable_handler(
         content={"detail": str(exc)},
         headers={"Retry-After": str(exc.retry_after)},
     )
+
+
+@app.exception_handler(RaceNotAvailableError)
+async def _race_not_available_handler(
+    request: Request, exc: RaceNotAvailableError
+) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
 app.add_middleware(SlowAPIMiddleware)
 
 app.add_middleware(
@@ -110,6 +128,9 @@ app.include_router(session.router, dependencies=_protected)
 app.include_router(track.router, dependencies=_protected)
 app.include_router(drivers.router, dependencies=_protected)
 app.include_router(live.router, dependencies=_protected)
+app.include_router(races.router, dependencies=_protected)
+# Admin routes carry their own require_admin_key dependency.
+app.include_router(admin.router)
 # WS auth is handled by its own require_ws_api_key dependency (Header deps
 # don't apply to WebSocket routes), so no _protected here.
 app.include_router(ws.router)

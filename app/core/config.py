@@ -13,6 +13,11 @@ class Settings(BaseSettings):
 
     fastf1_cache_dir: Path = Path(".fastf1_cache")
 
+    # Precomputed race bundles (built by scripts/ingest_race.py). Production
+    # serves all telemetry from these; livetiming is unreachable from
+    # datacenter IPs.
+    bundle_dir: Path = Path(".bundles")
+
     cache_ttl_session: int = 21600
     cache_ttl_track: int = 86400
     cache_ttl_drivers: int = 86400
@@ -31,10 +36,11 @@ class Settings(BaseSettings):
     # rate limiter ("any API: 500 calls/h") trips. Must exceed FastF1's
     # sliding one-hour window or the first retry re-trips instantly.
     rate_limit_cooldown: int = 3900
-    # Don't retry a failed session load more often than this.
-    prepare_retry_cooldown: int = 120
 
     api_key: Optional[str] = None
+    # Separate key for bundle uploads; the /admin routes are disabled (403)
+    # while this is unset.
+    admin_key: Optional[str] = None
 
     cors_origins: List[str] = ["*"]
 

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 
 from app.api.dependencies import get_f1_service
 from app.models.schemas import DriversResponse
+from app.services.bundle_store import RaceNotAvailableError
 from app.services.f1_service import F1Service, UpstreamUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -18,8 +19,8 @@ async def list_drivers(
 ) -> DriversResponse:
     try:
         return await svc.get_drivers(year, round_num)
-    except UpstreamUnavailableError:
-        raise  # handled globally as 503 + Retry-After
+    except (UpstreamUnavailableError, RaceNotAvailableError):
+        raise  # handled globally (503 + Retry-After / 404)
     except Exception as exc:
         logger.exception("Failed to load drivers for %s/%s", year, round_num)
         raise HTTPException(status_code=502, detail=f"Failed to load drivers: {exc}")
