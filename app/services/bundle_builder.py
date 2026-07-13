@@ -7,6 +7,7 @@ only consumes bundles, it never builds them.
 import logging
 
 import numpy as np
+import pandas as pd
 
 from app.services.f1_service import _normalize_xy, _safe
 
@@ -25,7 +26,9 @@ def build_race_bundle(session, year: int, round_: int) -> dict:
     if laps is None or len(laps) == 0:
         raise RuntimeError("No lap data for this session")
 
-    ref = laps.pick_fastest().get_telemetry()
+    _, ref = _fastest_usable_telemetry(laps, session)
+    if ref is None:
+        raise RuntimeError("No lap with usable position telemetry in this session")
     xs = ref["X"].to_numpy(dtype=float)
     ys = ref["Y"].to_numpy(dtype=float)
     points, bounds = _normalize_xy(xs, ys, max_points=MAX_TRACK_POINTS)
@@ -42,14 +45,11 @@ def build_race_bundle(session, year: int, round_: int) -> dict:
     for num in session.drivers:
         try:
             drv_laps = _pick_driver_laps(laps, num)
-            fastest = drv_laps.pick_fastest()
+            fastest, tel = _fastest_usable_telemetry(drv_laps, session)
             if fastest is None:
                 continue
-            tel = fastest.get_telemetry()
             txs = tel["X"].to_numpy(dtype=float)
             tys = tel["Y"].to_numpy(dtype=float)
-            if len(txs) < 2:
-                continue
             speeds = (
                 tel["Speed"].to_numpy(dtype=float)
                 if "Speed" in tel.columns
@@ -107,6 +107,52 @@ def build_race_bundle(session, year: int, round_: int) -> dict:
         },
         "drivers": drivers,
     }
+
+
+MIN_POS_SAMPLES = 50
+
+
+def _fastest_usable_telemetry(laps, session, max_candidates: int = 12):
+    """Telemetry of the fastest lap that actually has position data.
+
+    Position data can be partial or gappy upstream (e.g. Monaco 2026 has a
+    sparse feed with hour-long holes), so windowing doesn't work — count the
+    position samples that fall inside each candidate lap instead, keep the
+    well-covered ones, and try them in ascending LapTime order.
+    """
+    pos_data = getattr(session, "pos_data", None) or {}
+
+    def _pos_samples(row) -> int:
+        try:
+            df = pos_data.get(str(row.get("DriverNumber", "")))
+            start = row.get("LapStartDate")
+            lap_time = row.get("LapTime")
+            if df is None or len(df) == 0 or "Date" not in df.columns:
+                return 0
+            if pd.isna(start) or pd.isna(lap_time):
+                return 0
+            end = start + lap_time
+            return int(((df["Date"] >= start) & (df["Date"] <= end)).sum())
+        except Exception:
+            return 0
+
+    try:
+        candidates = laps[laps["LapTime"].notna()]
+        covered = candidates[candidates.apply(_pos_samples, axis=1) >= MIN_POS_SAMPLES]
+        if len(covered) > 0:
+            candidates = covered
+        candidates = candidates.sort_values("LapTime")
+    except Exception:
+        candidates = laps
+    for i in range(min(len(candidates), max_candidates)):
+        lap = candidates.iloc[i]
+        try:
+            tel = lap.get_telemetry()
+        except Exception:
+            continue
+        if len(tel) >= 2 and "X" in tel.columns and "Y" in tel.columns:
+            return lap, tel
+    return None, None
 
 
 def _pick_driver_laps(laps, num):
