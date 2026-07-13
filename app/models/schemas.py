@@ -26,6 +26,8 @@ class TrackLayout(BaseModel):
     circuit_name: str
     points: List[TrackPoint]
     bounds: Dict[str, float]
+    # None for bundles ingested before lap counts were captured.
+    total_laps: Optional[int] = None
 
 
 class Driver(BaseModel):
@@ -80,6 +82,7 @@ class LiveUpdate(BaseModel):
     round: int
     timestamp: float
     interval: float
+    total_laps: Optional[int] = None
     drivers: List[LiveDriverState]
 
 

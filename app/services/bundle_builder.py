@@ -85,11 +85,17 @@ def build_race_bundle(session, year: int, round_: int) -> dict:
     if not drivers:
         raise RuntimeError("No usable driver telemetry")
 
+    try:
+        total_laps = int(session.total_laps)
+    except Exception:
+        total_laps = None
+
     event = session.event
     return {
         "version": BUNDLE_VERSION,
         "year": year,
         "round": round_,
+        "total_laps": total_laps,
         "event_name": _safe(event, "EventName"),
         "location": _safe(event, "Location"),
         "country": _safe(event, "Country"),

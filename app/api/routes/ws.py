@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
@@ -28,6 +29,10 @@ async def live_ws(
 ) -> None:
     """Push a merged positions+timing snapshot every live_refresh_interval seconds."""
     await websocket.accept()
+    # Each connection gets its own race clock so every viewer sees a
+    # green-flag start at lap 1, re-armed if the current race rolls over.
+    current: Optional[tuple] = None
+    race_origin = 0.0
     try:
         while True:
             # Upstream outages must not close the socket: clients would
@@ -35,7 +40,10 @@ async def live_ws(
             # once the circuit breaker clears.
             try:
                 y, r = await _resolve_session(f1, year, round_num)
-                update = await tel.get_live_update(y, r)
+                if (y, r) != current:
+                    current = (y, r)
+                    race_origin = time.monotonic()
+                update = await tel.get_live_update(y, r, origin=race_origin)
             except UpstreamUnavailableError as exc:
                 error = LiveError(detail=str(exc), retry_after=exc.retry_after)
                 await websocket.send_text(error.model_dump_json())

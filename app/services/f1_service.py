@@ -197,6 +197,7 @@ class F1Service:
             circuit_name=track.get("circuit_name", ""),
             points=[TrackPoint(x=x, y=y) for x, y in track["points"]],
             bounds=track["bounds"],
+            total_laps=bundle.get("total_laps"),
         )
         await self._cache.set(cache_key, layout, ttl=settings.cache_ttl_track)
         return layout

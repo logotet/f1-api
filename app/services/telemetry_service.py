@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 
@@ -79,18 +79,24 @@ class TelemetryService:
         await self._cache.set(cache_key, result, ttl=settings.cache_ttl_live)
         return result
 
-    async def get_live_update(self, year: int, round_: int) -> LiveUpdate:
+    async def get_live_update(
+        self, year: int, round_: int, origin: Optional[float] = None
+    ) -> LiveUpdate:
         """Merged positions + timing snapshot in a single pass, sharing one
         elapsed-time reading so position and timing never disagree. Cached so
-        concurrent WebSocket clients share the computation."""
+        concurrent WebSocket clients share the computation — unless `origin`
+        (a monotonic timestamp) personalizes the race clock, giving that
+        caller its own green flag; personalized results bypass the cache."""
         cache_key = f"live:update:{year}:{round_}"
-        cached = await self._cache.get(cache_key)
-        if cached:
-            return cached
+        if origin is None:
+            cached = await self._cache.get(cache_key)
+            if cached:
+                return cached
 
         key = await self.prepare(year, round_)
         track = self._sessions[key]
-        elapsed = time.monotonic() - track["started_at"]
+        elapsed = time.monotonic() - (track["started_at"] if origin is None else origin)
+        total_laps = track.get("total_laps")
         drivers = []
         for grid_pos, (num, drv) in enumerate(track["drivers"].items(), start=1):
             stagger = (grid_pos - 1) * 1.2
@@ -105,7 +111,7 @@ class TelemetryService:
                     y=round(y, 5),
                     speed=round(float(speed), 1),
                     position=grid_pos,
-                    lap=int(effective // duration) + 1,
+                    lap=_lap_number(effective, duration, total_laps),
                     last_lap_time=round(duration, 3),
                     gap_to_leader=f"+{stagger:.3f}s" if grid_pos > 1 else None,
                 )
@@ -115,9 +121,11 @@ class TelemetryService:
             round=round_,
             timestamp=time.time(),
             interval=settings.live_refresh_interval,
+            total_laps=total_laps,
             drivers=drivers,
         )
-        await self._cache.set(cache_key, result, ttl=settings.cache_ttl_live)
+        if origin is None:
+            await self._cache.set(cache_key, result, ttl=settings.cache_ttl_live)
         return result
 
     async def get_live_timing(self, year: int, round_: int) -> LiveTimingResponse:
@@ -129,7 +137,7 @@ class TelemetryService:
             stagger = (grid_pos - 1) * 1.2
             duration = drv["duration"] or 90.0
             effective = max(0.0, elapsed - stagger)
-            lap = int(effective // duration) + 1
+            lap = _lap_number(effective, duration, track.get("total_laps"))
             gap = f"+{stagger:.3f}s" if grid_pos > 1 else None
             timings.append(
                 DriverTiming(
@@ -160,7 +168,16 @@ def _session_from_bundle(bundle: dict) -> dict:
         "drivers": per_driver,
         "started_at": time.monotonic(),
         "bounds": bundle["track"]["bounds"],
+        "total_laps": bundle.get("total_laps"),
     }
+
+
+def _lap_number(effective: float, duration: float, total_laps: Optional[int]) -> int:
+    """1-based lap counter, wrapping at the real race distance when known."""
+    laps_done = int(effective // duration)
+    if total_laps:
+        return laps_done % total_laps + 1
+    return laps_done + 1
 
 
 def _interpolate(drv: dict, elapsed: float) -> Tuple[float, float, float]:
