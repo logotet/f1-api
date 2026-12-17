@@ -1,0 +1,129 @@
+{
+  "info": {
+    "name": "F1 API (frontend)",
+    "description": "Frontend-facing endpoints of the f1-api backend (FastAPI).\n\n## Setup\n- Import one of the environments from `docs/postman/` and select it:\n  - **local** — `baseUrl = http://127.0.0.1:8000`, no API key needed (auth is a no-op when `F1_API_KEY` is unset).\n  - **production** — `baseUrl = https://f1-api.fly.dev`; set `apiKey` to the value of `F1_API_KEY`.\n- All requests except `GET /health` send the `X-API-Key: {{apiKey}}` header (collection-level auth).\n\n## Common error responses\n- `401` — missing/invalid `X-API-Key` (only when `F1_API_KEY` is configured on the server).\n- `404` — requested race bundle is not available.\n- `429` — rate limit exceeded (default 120 requests/minute per client IP).\n- `502` — the server failed to compute a response.\n- `503` — upstream data source unavailable; includes a `Retry-After` header (seconds).\n\n## WebSocket: `/ws/live`\nPostman Collection v2.1 cannot contain runnable WebSocket requests, so create it manually in Postman (New → WebSocket) if needed:\n\n- **URL:** `{{baseUrl}}/ws/live` (use `ws://` locally, `wss://` in production)\n- **Auth:** `X-API-Key` handshake header **or** `?api_key=<key>` query parameter. Invalid key closes the socket with code `1008`.\n- **Query params (optional):** `year` (1950–2100), `round` (1–30). Both default to the current session.\n- The server pushes one frame every 1.5 s (configurable via `F1_LIVE_REFRESH_INTERVAL`). Dispatch on the `type` field:\n  - **update:** `{ \"type\": \"update\", \"year\": int, \"round\": int, \"timestamp\": float, \"interval\": float, \"total_laps\": int|null, \"drivers\": [{ \"driver_id\": str, \"number\": int, \"x\": float, \"y\": float, \"speed\": float|null, \"position\": int, \"lap\": int, \"last_lap_time\": float|null, \"gap_to_leader\": str|null }] }`\n  - **error:** `{ \"type\": \"error\", \"detail\": str, \"retry_after\": int|null }` — when `retry_after` is set, keep the socket open; updates resume automatically. Without it (race unavailable) the server closes with code `1000`. Fatal server errors close with `1011`.\n\nAdmin endpoints (`/admin/bundles*`, `X-Admin-Key` auth) are intentionally excluded — they are used by the ingest script, not the frontend.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      { "key": "key", "value": "X-API-Key", "type": "string" },
+      { "key": "value", "value": "{{apiKey}}", "type": "string" },
+      { "key": "in", "value": "header", "type": "string" }
+    ]
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8000", "type": "string" },
+    { "key": "apiKey", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["health"]
+        },
+        "description": "Liveness check. No auth required.\n\nResponse: `{ \"status\": \"ok\" }`"
+      }
+    },
+    {
+      "name": "Current session",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/session/current",
+          "host": ["{{baseUrl}}"],
+          "path": ["session", "current"]
+        },
+        "description": "Resolves the current (or most relevant) F1 session.\n\nResponse `SessionInfo`:\n```json\n{\n  \"year\": int,\n  \"round\": int,\n  \"event_name\": str,\n  \"session_type\": str,\n  \"session_name\": str,\n  \"location\": str,\n  \"country\": str,\n  \"start_time_utc\": str|null,\n  \"is_live\": bool\n}\n```\nErrors: 502, 503 (+ `Retry-After`)."
+      }
+    },
+    {
+      "name": "List races",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/races",
+          "host": ["{{baseUrl}}"],
+          "path": ["races"]
+        },
+        "description": "Lists all ingested race bundles, i.e. every race the API can serve.\n\nResponse `RacesResponse`:\n```json\n{\n  \"races\": [\n    {\n      \"year\": int,\n      \"round\": int,\n      \"event_name\": str,\n      \"location\": str,\n      \"country\": str,\n      \"start_time_utc\": str|null\n    }\n  ]\n}\n```"
+      }
+    },
+    {
+      "name": "Track layout",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/track/:year/:round",
+          "host": ["{{baseUrl}}"],
+          "path": ["track", ":year", ":round"],
+          "variable": [
+            { "key": "year", "value": "2024", "description": "Season year (1950–2100)" },
+            { "key": "round", "value": "1", "description": "Round number (1–30)" }
+          ]
+        },
+        "description": "Normalized track outline for one race.\n\nResponse `TrackLayout`:\n```json\n{\n  \"year\": int,\n  \"round\": int,\n  \"circuit_name\": str,\n  \"points\": [{ \"x\": 0..1, \"y\": 0..1 }],\n  \"bounds\": { str: float },\n  \"total_laps\": int|null\n}\n```\n`total_laps` is null for bundles ingested before lap counts were captured.\n\nErrors: 404 (race not available), 502, 503 (+ `Retry-After`)."
+      }
+    },
+    {
+      "name": "Drivers",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/drivers/:year/:round",
+          "host": ["{{baseUrl}}"],
+          "path": ["drivers", ":year", ":round"],
+          "variable": [
+            { "key": "year", "value": "2024", "description": "Season year (1950–2100)" },
+            { "key": "round", "value": "1", "description": "Round number (1–30)" }
+          ]
+        },
+        "description": "Driver roster for one race.\n\nResponse `DriversResponse`:\n```json\n{\n  \"year\": int,\n  \"round\": int,\n  \"drivers\": [\n    {\n      \"driver_id\": str,\n      \"number\": int,\n      \"abbreviation\": str,\n      \"full_name\": str,\n      \"team\": str,\n      \"team_color\": str\n    }\n  ]\n}\n```\nErrors: 404 (race not available), 502, 503 (+ `Retry-After`)."
+      }
+    },
+    {
+      "name": "Live positions",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/live/positions",
+          "host": ["{{baseUrl}}"],
+          "path": ["live", "positions"],
+          "query": [
+            { "key": "year", "value": "2024", "description": "Season year (1950–2100); defaults to the current session", "disabled": true },
+            { "key": "round", "value": "1", "description": "Round number (1–30); defaults to the current session", "disabled": true }
+          ]
+        },
+        "description": "Current car positions on the normalized track. `year`/`round` are optional and default to the current session (enable the query params to target a specific race).\n\nResponse `LivePositions`:\n```json\n{\n  \"year\": int,\n  \"round\": int,\n  \"timestamp\": float,\n  \"positions\": [\n    { \"driver_id\": str, \"number\": int, \"x\": float, \"y\": float, \"speed\": float|null }\n  ]\n}\n```\nErrors: 404 (race not available), 502, 503 (+ `Retry-After`).\n\nFor continuous updates prefer the WebSocket `/ws/live` (see collection description)."
+      }
+    },
+    {
+      "name": "Live timing",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/live/timing",
+          "host": ["{{baseUrl}}"],
+          "path": ["live", "timing"],
+          "query": [
+            { "key": "year", "value": "2024", "description": "Season year (1950–2100); defaults to the current session", "disabled": true },
+            { "key": "round", "value": "1", "description": "Round number (1–30); defaults to the current session", "disabled": true }
+          ]
+        },
+        "description": "Current timing table (position, lap, gaps). `year`/`round` are optional and default to the current session (enable the query params to target a specific race).\n\nResponse `LiveTimingResponse`:\n```json\n{\n  \"year\": int,\n  \"round\": int,\n  \"timestamp\": float,\n  \"timing\": [\n    {\n      \"driver_id\": str,\n      \"number\": int,\n      \"position\": int,\n      \"lap\": int,\n      \"last_lap_time\": float|null,\n      \"gap_to_leader\": str|null\n    }\n  ]\n}\n```\nErrors: 404 (race not available), 502, 503 (+ `Retry-After`).\n\nFor continuous updates prefer the WebSocket `/ws/live` (see collection description)."
+      }
+    }
+  ]
+}

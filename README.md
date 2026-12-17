@@ -100,6 +100,10 @@ python scripts/ingest_race.py --race 2026:9 --api-url http://127.0.0.1:8000
 
 Open the docs at `http://localhost:8000/docs`.
 
+## Postman
+
+A ready-made collection of the frontend-facing endpoints lives in `docs/postman/`. Import `f1-api.postman_collection.json` plus one of the environments (`f1-api.local.postman_environment.json` or `f1-api.production.postman_environment.json`), select the environment, and set `apiKey` if the server has `F1_API_KEY` configured. The WebSocket endpoint (`/ws/live`) can't be exported in collection format — the collection description explains how to connect to it manually.
+
 ## Configuration
 
 Environment variables (prefix `F1_`):
